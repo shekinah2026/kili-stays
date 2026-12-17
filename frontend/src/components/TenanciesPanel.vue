@@ -15,6 +15,8 @@ const { lang } = useLang();
 const applications = ref([]);
 const agreements = ref([]);
 const loading = ref(false);
+const decidingId = ref(null);
+const signingId = ref(null);
 
 function statusText(status) {
   const s = String(status || "").toUpperCase();
@@ -41,8 +43,8 @@ async function loadTenancies() {
       api.get("/tenancies/applications/"),
       api.get("/tenancies/agreements/"),
     ]);
-    applications.value = appRes.data.results || appRes.data;
-    agreements.value = agrRes.data.results || agrRes.data;
+    applications.value = appRes.data.results || appRes.data || [];
+    agreements.value = agrRes.data.results || agrRes.data || [];
   } catch (err) {
     notify(extractError(err), true);
   } finally {
@@ -51,6 +53,7 @@ async function loadTenancies() {
 }
 
 async function decideApplication(appId, decision) {
+  decidingId.value = appId;
   try {
     await api.post(`/tenancies/applications/${appId}/decision/`, { decision });
     await loadTenancies();
@@ -61,20 +64,33 @@ async function decideApplication(appId, decision) {
     );
   } catch (err) {
     notify(extractError(err), true);
+  } finally {
+    decidingId.value = null;
   }
 }
 
 async function signAgreement(agreementId) {
+  signingId.value = agreementId;
   try {
-    await api.post(`/tenancies/agreements/${agreementId}/sign/`);
+    const res = await api.post(`/tenancies/agreements/${agreementId}/sign/`);
     await loadTenancies();
-    notify(
-      lang.value === "en"
-        ? "Lease agreement signed successfully."
-        : "Mkataba umesainiwa kikamilifu."
-    );
+    if (res.data?.status === "ACTIVE") {
+      notify(
+        lang.value === "en"
+          ? "Both parties have signed! Your lease is now ACTIVE — you can proceed to pay rent."
+          : "Pande zote zimesaini! Mkataba sasa ni HAI (ACTIVE) — unaweza kuendelea kulipa kodi."
+      );
+    } else {
+      notify(
+        lang.value === "en"
+          ? "Lease agreement signed successfully! Waiting for the other party to sign."
+          : "Mkataba umesainiwa kikamilifu! Inasubiri upande mwingine kusaini."
+      );
+    }
   } catch (err) {
     notify(extractError(err), true);
+  } finally {
+    signingId.value = null;
   }
 }
 
@@ -93,6 +109,120 @@ defineExpose({ reload: loadTenancies });
 
 <template>
   <section class="space-y-5">
+    <!-- MIKATABA YA UPANGAJI (IMEWEKWA JUU ILI IONEKANE MARA MOJA) -->
+    <div class="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h3 class="text-base font-extrabold text-slate-900">
+            {{ lang === "en" ? "Rental Agreements" : "Mikataba ya Upangaji (Rental Agreements)" }}
+          </h3>
+          <p class="mt-1 text-xs text-slate-500">
+            {{
+              lang === "en"
+                ? "Sign your digital lease agreement and proceed to pay rent via mobile money."
+                : "Saini mkataba wako wa kidijitali kisha endelea kulipa kodi kwa simu."
+            }}
+          </p>
+        </div>
+        <button
+          type="button"
+          class="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100 cursor-pointer"
+          @click="loadTenancies"
+        >
+          {{ lang === "en" ? "Refresh" : "Onyesha Upya" }}
+        </button>
+      </div>
+
+      <div v-if="loading && !agreements.length" class="mt-4 text-sm text-slate-500">
+        {{ lang === "en" ? "Loading agreements..." : "Inapakia mikataba..." }}
+      </div>
+
+      <div
+        v-else-if="!agreements.length"
+        class="mt-4 rounded-xl border border-dashed border-slate-200 bg-slate-50 p-4 text-xs text-slate-600"
+      >
+        {{
+          lang === "en"
+            ? "No rental agreements yet. Once you apply for a property, your digital lease appears right here for signing."
+            : "Hakuna mikataba kwa sasa. Mara tu unapotuma maombi ya kupanga nyumba, mkataba wako wa kidijitali utatokea hapa hapa tayari kwa kusaini."
+        }}
+      </div>
+
+      <div v-else class="mt-3 divide-y divide-slate-100">
+        <div
+          v-for="agr in agreements"
+          :key="agr.id"
+          class="flex flex-wrap items-center justify-between gap-4 py-4"
+        >
+          <div class="space-y-1">
+            <div class="flex flex-wrap items-center gap-2">
+              <strong class="text-sm text-slate-900">
+                {{ agr.property_title || (lang === "en" ? `Agreement #${agr.id}` : `Mkataba #${agr.id}`) }}
+              </strong>
+              <span
+                class="rounded-full border px-2.5 py-0.5 text-xs font-bold"
+                :class="
+                  agr.status === 'ACTIVE'
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                    : 'border-amber-200 bg-amber-50 text-amber-800'
+                "
+              >
+                {{ statusText(agr.status) }}
+              </span>
+            </div>
+
+            <div class="text-xs text-slate-500">
+              {{ agr.start_date }} → {{ agr.end_date }} ·
+              {{ lang === "en" ? "Rent:" : "Kodi:" }}
+              <strong class="text-slate-800">TZS {{ Number(agr.monthly_rent_tzs).toLocaleString() }}</strong>
+            </div>
+
+            <div class="flex flex-wrap gap-3 pt-0.5 text-[11px] font-semibold">
+              <span :class="agr.tenant_signed_at ? 'text-emerald-700' : 'text-amber-700'">
+                {{
+                  agr.tenant_signed_at
+                    ? (lang === "en" ? "✓ Tenant Signed" : "✓ Mpangaji Amesaini")
+                    : (lang === "en" ? "• Awaiting Tenant Signature" : "• Inasubiri Saini ya Mpangaji")
+                }}
+              </span>
+              <span :class="agr.landlord_signed_at ? 'text-emerald-700' : 'text-amber-700'">
+                {{
+                  agr.landlord_signed_at
+                    ? (lang === "en" ? "✓ Landlord Signed" : "✓ Mwenye Nyumba Amesaini")
+                    : (lang === "en" ? "• Awaiting Landlord Signature" : "• Inasubiri Saini ya Mwenye Nyumba")
+                }}
+              </span>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              v-if="(role === 'TENANT' && !agr.tenant_signed_at) || (role === 'LANDLORD' && !agr.landlord_signed_at)"
+              type="button"
+              :disabled="signingId === agr.id"
+              class="rounded-xl bg-teal-700 px-4 py-2 text-xs font-bold text-white shadow-2xs transition hover:bg-teal-800 disabled:opacity-60 cursor-pointer"
+              @click="signAgreement(agr.id)"
+            >
+              {{
+                signingId === agr.id
+                  ? (lang === "en" ? "Signing..." : "Inasaini...")
+                  : (lang === "en" ? "Sign Agreement" : "Saini Mkataba")
+              }}
+            </button>
+
+            <button
+              v-if="role === 'TENANT' && agr.status === 'ACTIVE'"
+              type="button"
+              class="rounded-xl bg-emerald-800 px-4 py-2 text-xs font-bold text-white shadow-2xs transition hover:bg-emerald-900 cursor-pointer"
+              @click="goToPayment"
+            >
+              {{ lang === "en" ? "Pay Rent (TrivaPesa)" : "Lipa Kodi (TrivaPesa)" }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <!-- MAOMBI YA UPANGAJI -->
     <div class="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
       <h3 class="text-base font-extrabold text-slate-900">
@@ -101,8 +231,8 @@ defineExpose({ reload: loadTenancies });
       <p class="mt-1 mb-4 text-xs text-slate-500">
         {{
           lang === "en"
-            ? "Track submitted rental requests and landlord approvals."
-            : "Fuatilia maombi ya nyumba yaliyotumwa na idhini ya mwenye nyumba."
+            ? "Track your submitted rental requests and approvals."
+            : "Fuatilia historia ya maombi ya nyumba yaliyotumwa."
         }}
       </p>
 
@@ -147,100 +277,19 @@ defineExpose({ reload: loadTenancies });
         <div v-if="role === 'LANDLORD' && app.status === 'SUBMITTED'" class="flex gap-2">
           <button
             type="button"
-            class="rounded-xl bg-teal-700 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-teal-800 cursor-pointer"
+            :disabled="decidingId === app.id"
+            class="rounded-xl bg-teal-700 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-teal-800 disabled:opacity-60 cursor-pointer"
             @click="decideApplication(app.id, 'APPROVE')"
           >
             {{ lang === "en" ? "Approve" : "Kubali (Approve)" }}
           </button>
           <button
             type="button"
-            class="rounded-xl bg-red-700 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-red-800 cursor-pointer"
+            :disabled="decidingId === app.id"
+            class="rounded-xl bg-red-700 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-red-800 disabled:opacity-60 cursor-pointer"
             @click="decideApplication(app.id, 'REJECT')"
           >
             {{ lang === "en" ? "Reject" : "Kataa (Reject)" }}
-          </button>
-        </div>
-      </div>
-    </div>
-
-    <!-- MIKATABA YA UPANGAJI -->
-    <div class="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-      <h3 class="text-base font-extrabold text-slate-900">
-        {{ lang === "en" ? "Rental Agreements" : "Mikataba ya Upangaji (Rental Agreements)" }}
-      </h3>
-      <p class="mt-1 mb-4 text-xs text-slate-500">
-        {{
-          lang === "en"
-            ? "Sign your digital lease agreement and proceed to pay rent via mobile money."
-            : "Saini mkataba wako wa kidijitali kisha endelea kulipa kodi kwa simu."
-        }}
-      </p>
-
-      <div v-if="loading && !agreements.length" class="text-sm text-slate-500">
-        {{ lang === "en" ? "Loading agreements..." : "Inapakia mikataba..." }}
-      </div>
-      <div v-else-if="!agreements.length" class="text-sm text-slate-500">
-        {{ lang === "en" ? "No rental agreements at the moment." : "Hakuna mikataba kwa sasa." }}
-      </div>
-
-      <div
-        v-for="agr in agreements"
-        :key="agr.id"
-        class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 py-3.5 last:border-b-0"
-      >
-        <div>
-          <strong class="text-sm text-slate-900">
-            {{ agr.property_title || (lang === "en" ? `Agreement #${agr.id}` : `Mkataba #${agr.id}`) }}
-          </strong> ·
-          <span
-            class="rounded-full border px-2.5 py-0.5 text-xs font-bold"
-            :class="
-              agr.status === 'ACTIVE'
-                ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                : 'border-amber-200 bg-amber-50 text-amber-800'
-            "
-          >
-            {{ statusText(agr.status) }}
-          </span>
-          <div class="mt-1 text-xs text-slate-500">
-            {{ agr.start_date }} → {{ agr.end_date }} ·
-            {{ lang === "en" ? "Rent:" : "Kodi:" }}
-            <strong class="text-slate-800">TZS {{ Number(agr.monthly_rent_tzs).toLocaleString() }}</strong>
-          </div>
-          <div class="mt-1 flex flex-wrap gap-3 text-[11px] font-semibold">
-            <span :class="agr.tenant_signed_at ? 'text-emerald-700' : 'text-amber-700'">
-              {{
-                agr.tenant_signed_at
-                  ? (lang === "en" ? "✓ Tenant Signed" : "✓ Mpangaji Amesaini")
-                  : (lang === "en" ? "• Awaiting Tenant Signature" : "• Inasubiri Saini ya Mpangaji")
-              }}
-            </span>
-            <span :class="agr.landlord_signed_at ? 'text-emerald-700' : 'text-amber-700'">
-              {{
-                agr.landlord_signed_at
-                  ? (lang === "en" ? "✓ Landlord Signed" : "✓ Mwenye Nyumba Amesaini")
-                  : (lang === "en" ? "• Awaiting Landlord Signature" : "• Inasubiri Saini ya Mwenye Nyumba")
-              }}
-            </span>
-          </div>
-        </div>
-
-        <div class="flex flex-wrap items-center gap-2">
-          <button
-            v-if="(role === 'TENANT' && !agr.tenant_signed_at) || (role === 'LANDLORD' && !agr.landlord_signed_at)"
-            type="button"
-            class="rounded-xl bg-teal-700 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-teal-800 cursor-pointer"
-            @click="signAgreement(agr.id)"
-          >
-            {{ lang === "en" ? "Sign Agreement" : "Saini Mkataba" }}
-          </button>
-          <button
-            v-if="role === 'TENANT' && agr.status === 'ACTIVE'"
-            type="button"
-            class="rounded-xl bg-emerald-800 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-emerald-900 cursor-pointer"
-            @click="goToPayment"
-          >
-            {{ lang === "en" ? "Pay Rent (TrivaPesa)" : "Lipa Kodi (TrivaPesa)" }}
           </button>
         </div>
       </div>

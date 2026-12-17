@@ -30,21 +30,53 @@ class RentalApplicationListCreateView(generics.ListCreateAPIView):
             return qs.filter(property__landlord=user).order_by("-created_at")
         return qs.order_by("-created_at")
 
+    @transaction.atomic
     def perform_create(self, serializer):
         prop = get_object_or_404(
             Property,
             pk=self.request.data.get("property"),
             status__in=[Property.Status.PUBLISHED, Property.Status.AVAILABLE],
         )
-        app = serializer.save(tenant=self.request.user, property=prop, status=RentalApplication.Status.SUBMITTED)
+        app = serializer.save(
+            tenant=self.request.user,
+            property=prop,
+            status=RentalApplication.Status.APPROVED,
+        )
+
+        start_dt = app.intended_move_in or date.today()
+        end_dt = start_dt + timedelta(days=30 * app.proposed_months)
+        terms = (
+            f"Mkataba wa upangaji wa Kilimanjaro Stays kwa {prop.title} "
+            f"kuanzia {start_dt} hadi {end_dt}."
+        )
+
+        agreement, created = RentalAgreement.objects.get_or_create(
+            application=app,
+            defaults={
+                "property": prop,
+                "landlord": prop.landlord,
+                "tenant": self.request.user,
+                "start_date": start_dt,
+                "end_date": end_dt,
+                "monthly_rent_tzs": prop.monthly_rent_tzs,
+                "terms_text": terms,
+                "status": RentalAgreement.Status.PENDING_SIGNATURES,
+            },
+        )
+
         log_audit(
             actor=self.request.user,
-            action="RENTAL_APPLICATION_SUBMITTED",
+            action="RENTAL_APPLICATION_SUBMITTED_AND_LEASE_CREATED",
             entity_type="RentalApplication",
             entity_id=app.id,
             new_state=app.status,
             outcome="SUCCESS",
-            metadata={"property_id": str(prop.id), "intended_move_in": str(app.intended_move_in)},
+            metadata={
+                "property_id": str(prop.id),
+                "agreement_id": str(agreement.id),
+                "agreement_created": created,
+                "intended_move_in": str(app.intended_move_in),
+            },
         )
 
 
@@ -53,7 +85,11 @@ class LandlordApplicationDecisionView(APIView):
 
     @transaction.atomic
     def post(self, request, pk):
-        app = get_object_or_404(RentalApplication.objects.select_related("property", "tenant"), pk=pk, property__landlord=request.user)
+        app = get_object_or_404(
+            RentalApplication.objects.select_related("property", "tenant"),
+            pk=pk,
+            property__landlord=request.user,
+        )
         decision = request.data.get("decision")  # "APPROVE" au "REJECT"
         old_state = app.status
 
@@ -112,7 +148,10 @@ class LandlordApplicationDecisionView(APIView):
                 }
             )
 
-        return Response({"detail": "Tumia decision='APPROVE' au 'REJECT'."}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(
+            {"detail": "Tumia decision='APPROVE' au 'REJECT'."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
 
 
 class RentalAgreementListView(generics.ListAPIView):
@@ -122,10 +161,10 @@ class RentalAgreementListView(generics.ListAPIView):
         user = self.request.user
         qs = RentalAgreement.objects.select_related("property", "landlord", "tenant")
         if user.role == "TENANT":
-            return qs.filter(tenant=user)
+            return qs.filter(tenant=user).order_by("-created_at")
         if user.role == "LANDLORD":
-            return qs.filter(landlord=user)
-        return qs
+            return qs.filter(landlord=user).order_by("-created_at")
+        return qs.order_by("-created_at")
 
 
 class SignAgreementView(APIView):
@@ -151,7 +190,10 @@ class SignAgreementView(APIView):
                 new_state=agreement.status,
                 outcome="DENIED",
             )
-            return Response({"detail": "Huna ruhusa ya kusaini mkataba huu."}, status=status.HTTP_403_FORBIDDEN)
+            return Response(
+                {"detail": "Huna ruhusa ya kusaini mkataba huu."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
 
         if agreement.tenant_signed_at and agreement.landlord_signed_at:
             agreement.status = RentalAgreement.Status.ACTIVE
