@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted } from "vue";
+import { ref, computed, onMounted, watch } from "vue";
 import api from "../api";
 import { useNotify } from "../composables/useNotify";
 import { useLang } from "../composables/useLang";
@@ -11,12 +11,21 @@ const emit = defineEmits(["changed"]);
 const { notify, extractError } = useNotify();
 const { lang } = useLang();
 
-const BACKEND_ORIGIN = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000/api").replace(/\/api\/?$/, "");
+const BACKEND_ORIGIN = (
+  import.meta.env.VITE_API_BASE_URL || "https://stays.kilimanjaroride.site/api"
+).replace(/\/api\/?$/, "");
 
 const properties = ref([]);
 const loading = ref(false);
+const submittingApp = ref(false);
+const savingProperty = ref(false);
+const uploadingPhotos = ref(false);
 const selectedProperty = ref(null);
 const activeGalleryIndex = ref(0);
+
+// Toggle drawers for Landlord so the page stays clean and easy to scan
+const showCreateForm = ref(false);
+const showUploadForm = ref(false);
 
 // Search & Filter state
 const filters = ref({
@@ -104,20 +113,31 @@ const kpis = computed(() => {
   return { total: list.length, published, pending, verified, totalPhotos };
 });
 
+function clearFilters() {
+  filters.value = {
+    search: "",
+    city: "",
+    property_type: "",
+    max_rent: "",
+    bedrooms: "",
+  };
+  loadProperties();
+}
+
 async function loadProperties() {
   loading.value = true;
   try {
     const params = {};
     if (props.role === "LANDLORD") params.mine = "true";
-    if (filters.value.search) params.search = filters.value.search;
-    if (filters.value.city) params.city = filters.value.city;
+    if (filters.value.search.trim()) params.search = filters.value.search.trim();
+    if (filters.value.city.trim()) params.city = filters.value.city.trim();
     if (filters.value.property_type) params.property_type = filters.value.property_type;
     if (filters.value.max_rent) params.max_rent = filters.value.max_rent;
     if (filters.value.bedrooms) params.bedrooms = filters.value.bedrooms;
 
     const res = await api.get("/properties/", { params });
-    properties.value = res.data.results || res.data;
-    if (!uploadForm.value.propertyId && properties.value.length) {
+    properties.value = res.data.results || res.data || [];
+    if (properties.value.length && !properties.value.some((p) => p.id === uploadForm.value.propertyId)) {
       uploadForm.value.propertyId = properties.value[0].id;
     }
   } catch (err) {
@@ -128,20 +148,29 @@ async function loadProperties() {
 }
 
 async function createProperty() {
+  if (props.role === "GUEST") {
+    emit("changed", { requireAuth: true, action: { type: "tab", tab: "properties" } });
+    return;
+  }
+  savingProperty.value = true;
   try {
     const res = await api.post("/properties/", newProp.value);
     uploadForm.value.propertyId = res.data.id;
     newProp.value.title = "";
     newProp.value.description = "";
     newProp.value.ward_or_street = "";
+    showCreateForm.value = false;
+    showUploadForm.value = true;
     await loadProperties();
     notify(
       lang.value === "en"
-        ? "Property saved as DRAFT. You can now upload exterior and room photos!"
-        : "Nyumba imehifadhiwa (DRAFT). Sasa unaweza kupakia picha za nje na vyumba!"
+        ? "Property saved as DRAFT! Now you can upload exterior and room photos."
+        : "Nyumba imehifadhiwa (DRAFT)! Sasa unaweza kupakia picha za nje na vyumba."
     );
   } catch (err) {
     notify(extractError(err), true);
+  } finally {
+    savingProperty.value = false;
   }
 }
 
@@ -150,6 +179,10 @@ function onFilesSelected(event) {
 }
 
 async function uploadRoomPhotos() {
+  if (props.role === "GUEST") {
+    emit("changed", { requireAuth: true, action: { type: "tab", tab: "properties" } });
+    return;
+  }
   if (!uploadForm.value.propertyId || !uploadForm.value.files.length) {
     notify(
       lang.value === "en"
@@ -159,6 +192,7 @@ async function uploadRoomPhotos() {
     );
     return;
   }
+
   const fd = new FormData();
   for (const f of uploadForm.value.files) {
     fd.append("files", f);
@@ -167,6 +201,7 @@ async function uploadRoomPhotos() {
   fd.append("media_type", "IMAGE");
   fd.append("is_cover", uploadForm.value.is_cover ? "true" : "false");
 
+  uploadingPhotos.value = true;
   try {
     await api.post(`/properties/${uploadForm.value.propertyId}/media/`, fd, {
       headers: { "Content-Type": "multipart/form-data" },
@@ -180,6 +215,8 @@ async function uploadRoomPhotos() {
     );
   } catch (err) {
     notify(extractError(err), true);
+  } finally {
+    uploadingPhotos.value = false;
   }
 }
 
@@ -217,7 +254,21 @@ function openPropertyModal(prop) {
   appForm.value.proposed_months = prop.min_advance_months || 3;
 }
 
+function promptSignInForApplication(prop) {
+  const propId = prop?.id;
+  selectedProperty.value = null;
+  emit("changed", {
+    requireAuth: true,
+    action: { type: "open-apply", propertyId: propId },
+  });
+}
+
 async function applyToRent(propId) {
+  if (props.role === "GUEST") {
+    promptSignInForApplication({ id: propId });
+    return;
+  }
+  submittingApp.value = true;
   try {
     await api.post("/tenancies/applications/", {
       property: propId,
@@ -234,8 +285,21 @@ async function applyToRent(propId) {
     emit("changed", "tenancies");
   } catch (err) {
     notify(extractError(err), true);
+  } finally {
+    submittingApp.value = false;
   }
 }
+
+watch(
+  () => props.role,
+  () => {
+    if (props.role !== "LANDLORD") {
+      showCreateForm.value = false;
+      showUploadForm.value = false;
+    }
+    loadProperties();
+  }
+);
 
 onMounted(loadProperties);
 defineExpose({ reload: loadProperties });
@@ -243,7 +307,7 @@ defineExpose({ reload: loadProperties });
 
 <template>
   <section class="space-y-6">
-    <!-- LUXURY HERO & INSTANT SEARCH -->
+    <!-- HERO & INSTANT SEARCH -->
     <div class="rounded-3xl bg-gradient-to-br from-emerald-950 via-teal-900 to-teal-800 p-6 text-white shadow-xl shadow-teal-950/10 sm:p-8">
       <div class="flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
         <div>
@@ -253,22 +317,51 @@ defineExpose({ reload: loadProperties });
           <h2 class="mt-3 text-2xl font-extrabold tracking-tight sm:text-3xl">
             {{
               lang === "en"
-                ? "Choose a Home or Room with Real Photos & Clear Rent"
+                ? "Find a Home or Room with Clear Rent & Real Photos"
                 : "Chagua Nyumba au Chumba Chenye Picha Halisi & Bei Wazi"
             }}
           </h2>
           <p class="mt-1.5 max-w-2xl text-sm text-teal-100/90">
             {{
               lang === "en"
-                ? "Inspect exterior, living room, bedrooms, kitchen, and bath before applying directly without brokers."
+                ? "Browse exterior, living room, bedrooms, kitchen, and bath before applying directly without brokers."
                 : "Kagua muonekano wa nje, sebule, vyumba vya kulala, jiko na bafu kabla ya kuomba kupanga moja kwa moja bila madalali."
             }}
           </p>
         </div>
+
+        <!-- QUICK LANDLORD ACTION BUTTONS -->
+        <div v-if="role === 'LANDLORD'" class="flex flex-wrap gap-2.5">
+          <button
+            type="button"
+            class="rounded-xl bg-amber-400 px-4 py-2.5 text-xs font-extrabold text-slate-950 shadow-sm transition hover:bg-amber-300 cursor-pointer"
+            @click="showCreateForm = !showCreateForm"
+          >
+            {{
+              showCreateForm
+                ? (lang === "en" ? "Hide Add Property" : "Ficha Fomu ya Nyumba")
+                : (lang === "en" ? "+ Add New Property" : "+ Sajili Nyumba Mpya")
+            }}
+          </button>
+          <button
+            type="button"
+            class="rounded-xl border border-white/25 bg-white/10 px-4 py-2.5 text-xs font-bold text-white backdrop-blur-2xs transition hover:bg-white/20 cursor-pointer"
+            @click="showUploadForm = !showUploadForm"
+          >
+            {{
+              showUploadForm
+                ? (lang === "en" ? "Hide Photo Upload" : "Ficha Upakiaji Picha")
+                : (lang === "en" ? "Upload Room Photos" : "Pakia Picha za Vyumba")
+            }}
+          </button>
+        </div>
       </div>
 
       <!-- SEARCH & FILTER BAR -->
-      <div class="mt-6 grid grid-cols-1 gap-3 rounded-2xl bg-white p-3.5 text-slate-800 shadow-lg sm:grid-cols-2 lg:grid-cols-6">
+      <form
+        @submit.prevent="loadProperties"
+        class="mt-6 grid grid-cols-1 gap-3 rounded-2xl bg-white p-3.5 text-slate-800 shadow-lg sm:grid-cols-2 lg:grid-cols-6"
+      >
         <input
           v-model="filters.search"
           type="text"
@@ -294,17 +387,17 @@ defineExpose({ reload: loadProperties });
         <input
           v-model="filters.max_rent"
           type="number"
+          min="0"
           :placeholder="lang === 'en' ? 'Max rent / month (TZS)' : 'Bei ya juu / mwezi (TZS)'"
           class="rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-teal-700 focus:outline-none"
         />
         <button
-          type="button"
+          type="submit"
           class="rounded-xl bg-gradient-to-r from-emerald-900 to-teal-700 px-4 py-2 text-sm font-bold text-white shadow-sm transition hover:opacity-95 cursor-pointer"
-          @click="loadProperties"
         >
           {{ lang === "en" ? "Search Homes" : "Tafuta Nyumba" }}
         </button>
-      </div>
+      </form>
     </div>
 
     <!-- 4 KPI SUMMARY CARDS -->
@@ -335,13 +428,18 @@ defineExpose({ reload: loadProperties });
       </div>
     </div>
 
-    <!-- LANDLORD CONTROLS: ONGEZA NYUMBA + PAKIA PICHA ZA VYUMBA -->
-    <div v-if="role === 'LANDLORD'" class="grid grid-cols-1 gap-6 xl:grid-cols-12">
-      <!-- FOMU YA KUUNDA NYUMBA -->
-      <div class="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm xl:col-span-7">
-        <h3 class="mb-4 text-base font-extrabold text-slate-900">
-          {{ lang === "en" ? "1. Register New Property & Rent Terms" : "1. Sajili Nyumba / Chumba Kipya & Bei" }}
-        </h3>
+    <!-- COLLAPSIBLE LANDLORD PANELS -->
+    <div v-if="role === 'LANDLORD' && (showCreateForm || showUploadForm)" class="grid grid-cols-1 gap-6 xl:grid-cols-12">
+      <!-- 1. REGISTER PROPERTY -->
+      <div v-if="showCreateForm" class="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm" :class="showUploadForm ? 'xl:col-span-7' : 'xl:col-span-12'">
+        <div class="mb-4 flex items-center justify-between">
+          <h3 class="text-base font-extrabold text-slate-900">
+            {{ lang === "en" ? "Register New Property & Rent Terms" : "Sajili Nyumba / Chumba Kipya & Bei" }}
+          </h3>
+          <button type="button" class="text-xs font-bold text-slate-400 hover:text-slate-700 cursor-pointer" @click="showCreateForm = false">
+            ✕
+          </button>
+        </div>
         <form @submit.prevent="createProperty" class="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
           <label class="flex flex-col gap-1 text-xs font-bold text-slate-600 sm:col-span-2">
             {{ lang === "en" ? "Property / Listing Title" : "Jina la Nyumba / Tangazo" }}
@@ -391,17 +489,26 @@ defineExpose({ reload: loadProperties });
             {{ lang === "en" ? "Property & Room Details (Water, Power, Security)" : "Maelezo ya Nyumba, Huduma (Maji, Umeme, Fensi) na Vyumba" }}
             <textarea v-model="newProp.description" rows="2" required class="rounded-xl border border-slate-300 px-3 py-2 text-sm font-normal text-slate-900"></textarea>
           </label>
-          <button type="submit" class="rounded-xl bg-gradient-to-r from-emerald-900 to-teal-700 px-4 py-2.5 text-sm font-bold text-white shadow-sm hover:opacity-95 cursor-pointer sm:col-span-2">
-            {{ lang === "en" ? "Save Property" : "Hifadhi Nyumba" }}
+          <button
+            type="submit"
+            :disabled="savingProperty"
+            class="rounded-xl bg-gradient-to-r from-emerald-900 to-teal-700 px-4 py-2.5 text-sm font-bold text-white shadow-sm hover:opacity-95 disabled:opacity-60 cursor-pointer sm:col-span-2"
+          >
+            {{ savingProperty ? (lang === "en" ? "Saving..." : "Inahifadhi...") : (lang === "en" ? "Save Property" : "Hifadhi Nyumba") }}
           </button>
         </form>
       </div>
 
-      <!-- KUPAKIA PICHA ZA NYUMBA & VYUMBA VYAKE -->
-      <div class="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm xl:col-span-5">
-        <h3 class="mb-4 text-base font-extrabold text-slate-900">
-          {{ lang === "en" ? "2. Upload Property & Room Photos" : "2. Pakia Picha za Nyumba & Vyumba" }}
-        </h3>
+      <!-- 2. UPLOAD ROOM PHOTOS -->
+      <div v-if="showUploadForm" class="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm" :class="showCreateForm ? 'xl:col-span-5' : 'xl:col-span-12'">
+        <div class="mb-4 flex items-center justify-between">
+          <h3 class="text-base font-extrabold text-slate-900">
+            {{ lang === "en" ? "Upload Property & Room Photos" : "Pakia Picha za Nyumba & Vyumba" }}
+          </h3>
+          <button type="button" class="text-xs font-bold text-slate-400 hover:text-slate-700 cursor-pointer" @click="showUploadForm = false">
+            ✕
+          </button>
+        </div>
         <form @submit.prevent="uploadRoomPhotos" class="space-y-3.5">
           <label class="flex flex-col gap-1 text-xs font-bold text-slate-600">
             {{ lang === "en" ? "Select Your Property" : "Chagua Nyumba Yako" }}
@@ -438,8 +545,16 @@ defineExpose({ reload: loadProperties });
             {{ lang === "en" ? "Set first photo as Cover Photo" : "Weka picha ya kwanza kuwa Picha Kuu ya Jalada (Cover Photo)" }}
           </label>
 
-          <button type="submit" class="w-full rounded-xl bg-amber-600 px-4 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-amber-700 cursor-pointer">
-            {{ lang === "en" ? "Upload Room / Property Photos" : "Pakia Picha za Chumba / Nyumba" }} ({{ uploadForm.files.length }})
+          <button
+            type="submit"
+            :disabled="uploadingPhotos"
+            class="w-full rounded-xl bg-amber-600 px-4 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-amber-700 disabled:opacity-60 cursor-pointer"
+          >
+            {{
+              uploadingPhotos
+                ? (lang === "en" ? "Uploading..." : "Inapakia...")
+                : `${lang === "en" ? "Upload Room / Property Photos" : "Pakia Picha za Chumba / Nyumba"} (${uploadForm.files.length})`
+            }}
           </button>
         </form>
       </div>
@@ -451,88 +566,101 @@ defineExpose({ reload: loadProperties });
         {{ lang === "en" ? "Loading properties and photos..." : "Inapakia orodha ya nyumba na picha..." }}
       </div>
 
-      <div v-else-if="!properties.length" class="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
-        {{
-          lang === "en"
-            ? "No properties match your current search."
-            : "Hakuna nyumba zinazolingana na utafutaji wako kwa sasa."
-        }}
+      <div v-else-if="!properties.length" class="rounded-2xl border border-slate-200 bg-white p-8 text-center">
+        <p class="text-sm font-medium text-slate-600">
+          {{
+            lang === "en"
+              ? "No properties match your current search or filters."
+              : "Hakuna nyumba zinazolingana na utafutaji au vichujio vyako kwa sasa."
+          }}
+        </p>
+        <button
+          type="button"
+          class="mt-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100 cursor-pointer"
+          @click="clearFilters"
+        >
+          {{ lang === "en" ? "Reset Filters" : "Ondoa Vichujio" }}
+        </button>
       </div>
 
       <div v-else class="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-3">
         <article
           v-for="prop in properties"
           :key="prop.id"
-          class="group overflow-hidden rounded-3xl border border-slate-200/90 bg-white shadow-sm transition hover:-translate-y-0.5 hover:shadow-xl"
+          class="group flex flex-col justify-between overflow-hidden rounded-3xl border border-slate-200/90 bg-white shadow-sm transition hover:-translate-y-0.5 hover:shadow-xl"
         >
-          <!-- COVER PHOTO + BADGES -->
-          <div class="relative h-52 w-full overflow-hidden bg-slate-100 cursor-pointer" @click="openPropertyModal(prop)">
-            <img
-              v-if="getCoverMedia(prop)"
-              :src="mediaUrl(getCoverMedia(prop).file)"
-              :alt="prop.title"
-              class="h-full w-full object-cover transition duration-500 group-hover:scale-105"
-            />
-            <div v-else class="flex h-full w-full flex-col items-center justify-center bg-gradient-to-br from-slate-100 to-slate-200 text-slate-400">
-              <span class="text-xs font-semibold">
-                {{ lang === "en" ? "No photos uploaded yet" : "Picha bado hazijapakiwa" }}
-              </span>
+          <div>
+            <!-- COVER PHOTO + BADGES -->
+            <div class="relative aspect-[4/3] w-full overflow-hidden bg-slate-100 cursor-pointer" @click="openPropertyModal(prop)">
+              <img
+                v-if="getCoverMedia(prop)"
+                :src="mediaUrl(getCoverMedia(prop).file)"
+                :alt="prop.title"
+                class="h-full w-full object-cover transition duration-500 group-hover:scale-105"
+              />
+              <div v-else class="flex h-full w-full flex-col items-center justify-center bg-gradient-to-br from-slate-100 to-slate-200 text-slate-400">
+                <span class="text-xs font-semibold">
+                  {{ lang === "en" ? "No photos uploaded yet" : "Picha bado hazijapakiwa" }}
+                </span>
+              </div>
+
+              <div class="absolute left-3 top-3 flex flex-wrap gap-1.5">
+                <span class="rounded-full bg-slate-900/75 px-2.5 py-1 text-[11px] font-bold text-white backdrop-blur-2xs">
+                  {{ prop.property_type_display || prop.property_type }}
+                </span>
+                <span
+                  v-if="prop.is_ownership_verified"
+                  class="rounded-full bg-amber-400 px-2.5 py-1 text-[11px] font-extrabold text-slate-950 shadow-2xs"
+                >
+                  ✓ {{ lang === "en" ? "Verified" : "Imethibitishwa" }}
+                </span>
+              </div>
+
+              <div class="absolute bottom-3 right-3 rounded-full bg-black/70 px-2.5 py-1 text-[11px] font-semibold text-white backdrop-blur-2xs">
+                {{ prop.media?.length || 0 }} {{ lang === "en" ? "Photos" : "Picha" }}
+              </div>
             </div>
 
-            <div class="absolute left-3 top-3 flex flex-wrap gap-1.5">
-              <span class="rounded-full bg-slate-900/75 px-2.5 py-1 text-[11px] font-bold text-white backdrop-blur-2xs">
-                {{ prop.property_type_display || prop.property_type }}
-              </span>
+            <!-- ROOM THUMBNAILS STRIP -->
+            <div v-if="prop.media?.length" class="flex gap-1.5 overflow-x-auto border-b border-slate-100 bg-slate-50/70 px-4 py-2">
               <span
-                v-if="prop.is_ownership_verified"
-                class="rounded-full bg-amber-400 px-2.5 py-1 text-[11px] font-extrabold text-slate-950 shadow-2xs"
+                v-for="m in prop.media.slice(0, 4)"
+                :key="m.id"
+                class="shrink-0 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-600"
               >
-                ✓ {{ lang === "en" ? "Verified" : "Imethibitishwa" }}
+                {{ m.room_label_display || m.room_label }}
               </span>
             </div>
 
-            <div class="absolute bottom-3 right-3 rounded-full bg-black/70 px-2.5 py-1 text-[11px] font-semibold text-white backdrop-blur-2xs">
-              {{ prop.media?.length || 0 }} {{ lang === "en" ? "Photos" : "Picha" }}
+            <!-- DETAILS & PRICING -->
+            <div class="p-5 pb-3">
+              <div class="flex items-start justify-between gap-2">
+                <h3 class="line-clamp-1 text-base font-extrabold text-slate-900">{{ prop.title }}</h3>
+                <span v-if="role !== 'GUEST'" class="shrink-0 rounded-lg bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-700">
+                  {{ prop.status }}
+                </span>
+              </div>
+
+              <p class="mt-1 text-xs font-medium text-slate-500">
+                {{ prop.ward_or_street }}, {{ prop.district }} · {{ prop.city }}
+              </p>
+
+              <div class="mt-3 flex items-center gap-3 text-xs font-semibold text-slate-700">
+                <span>{{ prop.bedrooms }} {{ lang === "en" ? "Rooms" : "Vyumba" }}</span>
+                <span>·</span>
+                <span>{{ prop.bathrooms }} {{ lang === "en" ? "Baths" : "Bafu" }}</span>
+                <span>·</span>
+                <span>Min {{ prop.min_advance_months }} {{ lang === "en" ? "Mos" : "Miezi" }}</span>
+              </div>
+
+              <p class="mt-2.5 line-clamp-2 text-xs leading-relaxed text-slate-600">
+                {{ prop.description }}
+              </p>
             </div>
           </div>
 
-          <!-- ROOM THUMBNAILS STRIP -->
-          <div v-if="prop.media?.length" class="flex gap-1.5 overflow-x-auto border-b border-slate-100 bg-slate-50/70 px-4 py-2">
-            <span
-              v-for="m in prop.media.slice(0, 4)"
-              :key="m.id"
-              class="shrink-0 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-600"
-            >
-              {{ m.room_label_display || m.room_label }}
-            </span>
-          </div>
-
-          <!-- DETAILS & PRICING -->
-          <div class="p-5">
-            <div class="flex items-start justify-between gap-2">
-              <h3 class="line-clamp-1 text-base font-extrabold text-slate-900">{{ prop.title }}</h3>
-              <span class="shrink-0 rounded-lg bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-700">
-                {{ prop.status }}
-              </span>
-            </div>
-
-            <p class="mt-1 text-xs font-medium text-slate-500">
-              {{ prop.ward_or_street }}, {{ prop.district }} · {{ prop.city }}
-            </p>
-
-            <div class="mt-3 flex items-center gap-3 text-xs font-semibold text-slate-700">
-              <span>{{ prop.bedrooms }} {{ lang === "en" ? "Rooms" : "Vyumba" }}</span>
-              <span>·</span>
-              <span>{{ prop.bathrooms }} {{ lang === "en" ? "Baths" : "Bafu" }}</span>
-              <span>·</span>
-              <span>Min {{ prop.min_advance_months }} {{ lang === "en" ? "Mos" : "Miezi" }}</span>
-            </div>
-
-            <p class="mt-2.5 line-clamp-2 text-xs leading-relaxed text-slate-600">
-              {{ prop.description }}
-            </p>
-
-            <div class="mt-4 flex items-end justify-between border-t border-slate-100 pt-3.5">
+          <div class="px-5 pb-5">
+            <div class="mt-1 flex items-end justify-between border-t border-slate-100 pt-3.5">
               <div>
                 <div class="text-[11px] font-semibold text-slate-400">
                   {{ lang === "en" ? "Monthly rent" : "Kodi kwa mwezi / chumba" }}
@@ -664,11 +792,11 @@ defineExpose({ reload: loadProperties });
             </div>
           </div>
 
-          <div class="rounded-2xl border border-slate-200 bg-slate-50 p-5 lg:col-span-5">
+          <div class="space-y-4 rounded-2xl border border-slate-200 bg-slate-50 p-5 lg:col-span-5">
             <h4 class="text-sm font-extrabold text-slate-900">
               {{ lang === "en" ? "Pricing Breakdown" : "Mchanganuo wa Bei" }}
             </h4>
-            <div class="mt-3 space-y-2 text-xs text-slate-700">
+            <div class="space-y-2 text-xs text-slate-700">
               <div class="flex justify-between">
                 <span>{{ lang === "en" ? "Monthly rent:" : "Kodi kwa mwezi / chumba:" }}</span>
                 <strong class="text-slate-900">{{ formatTzs(selectedProperty.monthly_rent_tzs) }}</strong>
@@ -678,36 +806,70 @@ defineExpose({ reload: loadProperties });
                 <strong class="text-slate-900">{{ formatTzs(Number(selectedProperty.monthly_rent_tzs) * Number(selectedProperty.min_advance_months)) }}</strong>
               </div>
               <div class="flex justify-between">
-                <span>{{ lang === "en" ? "Security deposit:" : "Amana ya uharibifu (Deposit):" }}</span>
+                <span>{{ lang === "en" ? "Security deposit:" : "Amana ya uharibifu:" }}</span>
                 <strong class="text-slate-900">{{ formatTzs(selectedProperty.security_deposit_tzs) }}</strong>
               </div>
-              <div class="flex justify-between border-t border-slate-200 pt-2.5 text-sm font-extrabold text-teal-900">
-                <span>{{ lang === "en" ? "Total to Start:" : "Jumla ya Kuanzia:" }}</span>
+              <div class="flex justify-between border-t border-slate-200 pt-2 text-sm font-extrabold text-teal-900">
+                <span>{{ lang === "en" ? "Estimated initial total:" : "Jumla ya kuanzia:" }}</span>
                 <span>{{ formatTzs(initialPackageTzs(selectedProperty)) }}</span>
               </div>
             </div>
 
-            <!-- FOMU YA KUOMBA KUPANGA KWA TENANT -->
-            <form v-if="role === 'TENANT'" @submit.prevent="applyToRent(selectedProperty.id)" class="mt-5 space-y-3 border-t border-slate-200 pt-4">
-              <h5 class="text-xs font-extrabold uppercase tracking-wide text-slate-800">
-                {{ lang === "en" ? "Apply to Rent This Property" : "Omba Kupanga Nyumba Hii" }}
+            <!-- TENANT APPLICATION FORM OR GUEST SIGN-IN PROMPT -->
+            <div v-if="role === 'TENANT'" class="border-t border-slate-200 pt-4">
+              <h5 class="mb-2.5 text-xs font-extrabold uppercase tracking-wide text-slate-800">
+                {{ lang === "en" ? "Apply to Rent This Home" : "Omba Kupanga Makazi Haya" }}
               </h5>
-              <label class="flex flex-col gap-1 text-xs font-semibold text-slate-700">
-                {{ lang === "en" ? "Intended Move-In Date" : "Tarehe ya Kuhamia" }}
-                <input v-model="appForm.intended_move_in" type="date" required class="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs" />
-              </label>
-              <label class="flex flex-col gap-1 text-xs font-semibold text-slate-700">
-                {{ lang === "en" ? "Lease Term (Months)" : "Muda wa Mkataba (Miezi)" }}
-                <input v-model="appForm.proposed_months" type="number" :min="selectedProperty.min_advance_months || 1" required class="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs" />
-              </label>
-              <label class="flex flex-col gap-1 text-xs font-semibold text-slate-700">
-                {{ lang === "en" ? "Notes / Message" : "Ujumbe / Maelezo" }}
-                <input v-model="appForm.move_in_notes" type="text" class="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs" />
-              </label>
-              <button type="submit" class="w-full rounded-xl bg-gradient-to-r from-emerald-900 to-teal-700 px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:opacity-95 cursor-pointer">
-                {{ lang === "en" ? "Submit Rental Application" : "Wasilisha Maombi ya Kupanga" }}
+              <form @submit.prevent="applyToRent(selectedProperty.id)" class="space-y-3">
+                <label class="flex flex-col gap-1 text-xs font-bold text-slate-600">
+                  {{ lang === "en" ? "Intended Move-In Date" : "Tarehe Unayokusudia Kuhamia" }}
+                  <input v-model="appForm.intended_move_in" type="date" required class="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-normal text-slate-900" />
+                </label>
+                <label class="flex flex-col gap-1 text-xs font-bold text-slate-600">
+                  {{ lang === "en" ? "Months to Pay in Advance" : "Miezi Unayotaka Kulipia" }}
+                  <input
+                    v-model="appForm.proposed_months"
+                    type="number"
+                    :min="selectedProperty.min_advance_months || 1"
+                    max="24"
+                    required
+                    class="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-normal text-slate-900"
+                  />
+                </label>
+                <label class="flex flex-col gap-1 text-xs font-bold text-slate-600">
+                  {{ lang === "en" ? "Notes for Landlord" : "Ujumbe / Maelezo kwa Mwenye Nyumba" }}
+                  <textarea v-model="appForm.move_in_notes" rows="2" class="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-normal text-slate-900"></textarea>
+                </label>
+                <button
+                  type="submit"
+                  :disabled="submittingApp"
+                  class="w-full rounded-xl bg-gradient-to-r from-emerald-900 to-teal-700 px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:opacity-95 disabled:opacity-60 cursor-pointer"
+                >
+                  {{
+                    submittingApp
+                      ? (lang === "en" ? "Submitting..." : "Inatuma...")
+                      : (lang === "en" ? "Submit Rental Application" : "Tuma Maombi ya Kupanga")
+                  }}
+                </button>
+              </form>
+            </div>
+
+            <div v-else-if="role === 'GUEST'" class="border-t border-slate-200 pt-4">
+              <p class="mb-3 text-xs text-slate-600">
+                {{
+                  lang === "en"
+                    ? "Sign in with your account or Google to apply directly and sign your lease digitally."
+                    : "Ingia kwenye akaunti yako au Google ili utume maombi moja kwa moja na kusaini mkataba."
+                }}
+              </p>
+              <button
+                type="button"
+                class="w-full rounded-xl bg-gradient-to-r from-emerald-900 to-teal-700 px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:opacity-95 cursor-pointer"
+                @click="promptSignInForApplication(selectedProperty)"
+              >
+                {{ lang === "en" ? "Sign In to Apply" : "Ingia / Jisajili Kuomba Kupanga" }}
               </button>
-            </form>
+            </div>
           </div>
         </div>
       </div>
