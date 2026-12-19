@@ -38,6 +38,7 @@ class RentalAgreement(models.Model):
     monthly_rent_tzs = models.DecimalField(max_digits=12, decimal_places=2)
     security_deposit_tzs = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     terms_text = models.TextField()
+    lease_document = models.FileField(upload_to="agreements/", null=True, blank=True)
     tenant_signed_at = models.DateTimeField(null=True, blank=True)
     landlord_signed_at = models.DateTimeField(null=True, blank=True)
     status = models.CharField(max_length=25, choices=Status.choices, default=Status.PENDING_SIGNATURES)

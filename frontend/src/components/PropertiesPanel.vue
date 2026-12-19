@@ -236,7 +236,7 @@ async function submitForReview(propId) {
 
 async function adminDecision(propId, decision) {
   try {
-    await api.post(`/properties/${propId}/decision/`, { decision });
+    await api.post(`/properties/${propId}/admin-decision/`, { decision });
     await loadProperties();
     notify(
       lang.value === "en"
@@ -357,8 +357,9 @@ defineExpose({ reload: loadProperties });
         </div>
       </div>
 
-      <!-- SEARCH & FILTER BAR -->
+      <!-- SEARCH & FILTER BAR (IMEFICHWA KWA LANDLORD) -->
       <form
+        v-if="role !== 'LANDLORD'"
         @submit.prevent="loadProperties"
         class="mt-6 grid grid-cols-1 gap-3 rounded-2xl bg-white p-3.5 text-slate-800 shadow-lg sm:grid-cols-2 lg:grid-cols-6"
       >
@@ -575,6 +576,7 @@ defineExpose({ reload: loadProperties });
           }}
         </p>
         <button
+          v-if="role !== 'LANDLORD'"
           type="button"
           class="mt-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100 cursor-pointer"
           @click="clearFilters"
@@ -722,154 +724,125 @@ defineExpose({ reload: loadProperties });
       <div class="max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-3xl bg-white p-6 shadow-2xl sm:p-8">
         <div class="flex items-start justify-between gap-4 border-b border-slate-100 pb-4">
           <div>
-            <div class="flex items-center gap-2">
+            <div class="flex flex-wrap items-center gap-2">
               <span class="rounded-full bg-teal-50 px-3 py-0.5 text-xs font-bold text-teal-800">
                 {{ selectedProperty.property_type_display || selectedProperty.property_type }}
               </span>
-              <span v-if="selectedProperty.is_ownership_verified" class="rounded-full bg-amber-100 px-3 py-0.5 text-xs font-bold text-amber-800">
+              <span
+                v-if="selectedProperty.is_ownership_verified"
+                class="rounded-full bg-amber-400 px-2.5 py-0.5 text-xs font-extrabold text-slate-950"
+              >
                 ✓ {{ lang === "en" ? "Verified" : "Imethibitishwa" }}
               </span>
             </div>
-            <h3 class="mt-2 text-xl font-extrabold text-slate-900 sm:text-2xl">{{ selectedProperty.title }}</h3>
-            <p class="text-xs text-slate-500">
-              {{ selectedProperty.ward_or_street }}, {{ selectedProperty.district }} · {{ selectedProperty.city }} ·
-              {{ lang === "en" ? "Landlord" : "Mwenye nyumba" }}: <strong>{{ selectedProperty.landlord_username }}</strong>
+            <h3 class="mt-2 text-xl font-extrabold text-slate-900">{{ selectedProperty.title }}</h3>
+            <p class="mt-0.5 text-xs text-slate-500">
+              {{ selectedProperty.ward_or_street }}, {{ selectedProperty.district }} · {{ selectedProperty.city }}
             </p>
           </div>
           <button
             type="button"
-            class="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-100 cursor-pointer"
+            class="rounded-xl bg-slate-100 px-3 py-1.5 text-sm font-bold text-slate-600 hover:bg-slate-200 cursor-pointer"
             @click="selectedProperty = null"
           >
-            {{ lang === "en" ? "Close" : "Funga" }} ✕
+            ✕
           </button>
         </div>
 
-        <!-- GALLERY YA PICHA ZA NYUMBA NA VYUMBA -->
+        <!-- GALLERY -->
         <div v-if="selectedProperty.media?.length" class="mt-5 space-y-3">
-          <div class="relative h-72 w-full overflow-hidden rounded-2xl bg-slate-100 sm:h-96">
+          <div class="relative aspect-[16/9] w-full overflow-hidden rounded-2xl bg-slate-100">
             <img
               :src="mediaUrl(selectedProperty.media[activeGalleryIndex]?.file)"
-              :alt="selectedProperty.media[activeGalleryIndex]?.room_label_display"
+              :alt="selectedProperty.title"
               class="h-full w-full object-cover"
             />
-            <span class="absolute bottom-3 left-3 rounded-full bg-slate-950/80 px-3.5 py-1 text-xs font-bold text-white">
-              {{ selectedProperty.media[activeGalleryIndex]?.room_label_display || selectedProperty.media[activeGalleryIndex]?.room_label }}
+            <span class="absolute bottom-3 left-3 rounded-full bg-black/70 px-3 py-1 text-xs font-semibold text-white">
+              {{
+                selectedProperty.media[activeGalleryIndex]?.room_label_display ||
+                selectedProperty.media[activeGalleryIndex]?.room_label
+              }}
             </span>
           </div>
-
-          <div class="grid grid-cols-3 gap-2.5 sm:grid-cols-6">
+          <div class="flex gap-2 overflow-x-auto pb-1">
             <button
               v-for="(m, idx) in selectedProperty.media"
               :key="m.id"
               type="button"
-              class="group relative overflow-hidden rounded-xl border-2 text-left transition cursor-pointer"
-              :class="activeGalleryIndex === idx ? 'border-teal-700 ring-2 ring-teal-700/20' : 'border-transparent opacity-80 hover:opacity-100'"
+              class="h-16 w-24 shrink-0 overflow-hidden rounded-xl border-2 transition cursor-pointer"
+              :class="idx === activeGalleryIndex ? 'border-teal-700' : 'border-transparent opacity-70 hover:opacity-100'"
               @click="activeGalleryIndex = idx"
             >
-              <img :src="mediaUrl(m.file)" :alt="m.room_label_display" class="h-16 w-full object-cover" />
-              <div class="truncate bg-slate-900/75 px-1.5 py-0.5 text-[10px] font-semibold text-white">
-                {{ m.room_label_display || m.room_label }}
-              </div>
+              <img :src="mediaUrl(m.file)" class="h-full w-full object-cover" />
             </button>
           </div>
         </div>
 
-        <!-- MAELEZO & MCHANGANUO WA BEI -->
-        <div class="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12">
-          <div class="space-y-4 lg:col-span-7">
-            <div>
-              <h4 class="text-sm font-extrabold text-slate-900">
-                {{ lang === "en" ? "Property & Room Details" : "Maelezo ya Nyumba na Vyumba" }}
-              </h4>
-              <p class="mt-1.5 text-sm leading-relaxed text-slate-600">{{ selectedProperty.description }}</p>
-            </div>
-            <div v-if="selectedProperty.rental_terms">
-              <h4 class="text-sm font-extrabold text-slate-900">
-                {{ lang === "en" ? "Rental Terms" : "Masharti ya Upangaji" }}
-              </h4>
-              <p class="mt-1.5 text-xs leading-relaxed text-slate-600">{{ selectedProperty.rental_terms }}</p>
+        <!-- SUMMARY & PRICING -->
+        <div class="mt-5 grid grid-cols-1 gap-5 md:grid-cols-12">
+          <div class="space-y-3 md:col-span-7">
+            <h4 class="text-sm font-extrabold text-slate-900">
+              {{ lang === "en" ? "Property Description" : "Maelezo ya Nyumba" }}
+            </h4>
+            <p class="text-sm leading-relaxed text-slate-600">{{ selectedProperty.description }}</p>
+            <div v-if="selectedProperty.rental_terms" class="rounded-2xl bg-slate-50 p-3.5 text-xs text-slate-700">
+              <strong class="block mb-1 text-slate-900">{{ lang === "en" ? "Rental Terms:" : "Masharti ya Upangaji:" }}</strong>
+              {{ selectedProperty.rental_terms }}
             </div>
           </div>
 
-          <div class="space-y-4 rounded-2xl border border-slate-200 bg-slate-50 p-5 lg:col-span-5">
-            <h4 class="text-sm font-extrabold text-slate-900">
-              {{ lang === "en" ? "Pricing Breakdown" : "Mchanganuo wa Bei" }}
-            </h4>
-            <div class="space-y-2 text-xs text-slate-700">
+          <div class="rounded-2xl border border-slate-200 bg-slate-50 p-4 md:col-span-5">
+            <div class="text-xs font-semibold text-slate-500">
+              {{ lang === "en" ? "Monthly Rent" : "Kodi ya Mwezi" }}
+            </div>
+            <div class="text-2xl font-extrabold text-teal-900">{{ formatTzs(selectedProperty.monthly_rent_tzs) }}</div>
+            <div class="mt-2 space-y-1 border-t border-slate-200 pt-2 text-xs text-slate-600">
               <div class="flex justify-between">
-                <span>{{ lang === "en" ? "Monthly rent:" : "Kodi kwa mwezi / chumba:" }}</span>
-                <strong class="text-slate-900">{{ formatTzs(selectedProperty.monthly_rent_tzs) }}</strong>
+                <span>{{ lang === "en" ? "Min. Advance:" : "Miezi ya Awali:" }}</span>
+                <strong>{{ selectedProperty.min_advance_months }}</strong>
               </div>
               <div class="flex justify-between">
-                <span>{{ lang === "en" ? "Advance rent" : "Kodi ya awali" }} ({{ selectedProperty.min_advance_months }}):</span>
-                <strong class="text-slate-900">{{ formatTzs(Number(selectedProperty.monthly_rent_tzs) * Number(selectedProperty.min_advance_months)) }}</strong>
+                <span>{{ lang === "en" ? "Security Deposit:" : "Amana (Deposit):" }}</span>
+                <strong>{{ formatTzs(selectedProperty.security_deposit_tzs) }}</strong>
               </div>
-              <div class="flex justify-between">
-                <span>{{ lang === "en" ? "Security deposit:" : "Amana ya uharibifu:" }}</span>
-                <strong class="text-slate-900">{{ formatTzs(selectedProperty.security_deposit_tzs) }}</strong>
-              </div>
-              <div class="flex justify-between border-t border-slate-200 pt-2 text-sm font-extrabold text-teal-900">
-                <span>{{ lang === "en" ? "Estimated initial total:" : "Jumla ya kuanzia:" }}</span>
-                <span>{{ formatTzs(initialPackageTzs(selectedProperty)) }}</span>
+              <div class="flex justify-between border-t border-slate-200 pt-1 text-slate-900">
+                <span>{{ lang === "en" ? "Initial Package:" : "Jumla ya Kuanzia:" }}</span>
+                <strong>{{ formatTzs(initialPackageTzs(selectedProperty)) }}</strong>
               </div>
             </div>
 
-            <!-- TENANT APPLICATION FORM OR GUEST SIGN-IN PROMPT -->
-            <div v-if="role === 'TENANT'" class="border-t border-slate-200 pt-4">
-              <h5 class="mb-2.5 text-xs font-extrabold uppercase tracking-wide text-slate-800">
-                {{ lang === "en" ? "Apply to Rent This Home" : "Omba Kupanga Makazi Haya" }}
-              </h5>
-              <form @submit.prevent="applyToRent(selectedProperty.id)" class="space-y-3">
-                <label class="flex flex-col gap-1 text-xs font-bold text-slate-600">
-                  {{ lang === "en" ? "Intended Move-In Date" : "Tarehe Unayokusudia Kuhamia" }}
-                  <input v-model="appForm.intended_move_in" type="date" required class="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-normal text-slate-900" />
-                </label>
-                <label class="flex flex-col gap-1 text-xs font-bold text-slate-600">
-                  {{ lang === "en" ? "Months to Pay in Advance" : "Miezi Unayotaka Kulipia" }}
-                  <input
-                    v-model="appForm.proposed_months"
-                    type="number"
-                    :min="selectedProperty.min_advance_months || 1"
-                    max="24"
-                    required
-                    class="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-normal text-slate-900"
-                  />
-                </label>
-                <label class="flex flex-col gap-1 text-xs font-bold text-slate-600">
-                  {{ lang === "en" ? "Notes for Landlord" : "Ujumbe / Maelezo kwa Mwenye Nyumba" }}
-                  <textarea v-model="appForm.move_in_notes" rows="2" class="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-normal text-slate-900"></textarea>
-                </label>
-                <button
-                  type="submit"
-                  :disabled="submittingApp"
-                  class="w-full rounded-xl bg-gradient-to-r from-emerald-900 to-teal-700 px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:opacity-95 disabled:opacity-60 cursor-pointer"
-                >
-                  {{
-                    submittingApp
-                      ? (lang === "en" ? "Submitting..." : "Inatuma...")
-                      : (lang === "en" ? "Submit Rental Application" : "Tuma Maombi ya Kupanga")
-                  }}
-                </button>
-              </form>
-            </div>
-
-            <div v-else-if="role === 'GUEST'" class="border-t border-slate-200 pt-4">
-              <p class="mb-3 text-xs text-slate-600">
-                {{
-                  lang === "en"
-                    ? "Sign in with your account or Google to apply directly and sign your lease digitally."
-                    : "Ingia kwenye akaunti yako au Google ili utume maombi moja kwa moja na kusaini mkataba."
-                }}
-              </p>
+            <!-- APPLY FORM (TENANT / GUEST) -->
+            <form
+              v-if="role === 'TENANT' || role === 'GUEST'"
+              @submit.prevent="applyToRent(selectedProperty.id)"
+              class="mt-4 space-y-2.5 border-t border-slate-200 pt-3"
+            >
+              <label class="flex flex-col gap-1 text-xs font-bold text-slate-700">
+                {{ lang === "en" ? "Intended Move-in Date" : "Tarehe ya Kuhamia" }}
+                <input v-model="appForm.intended_move_in" type="date" required class="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-normal" />
+              </label>
+              <label class="flex flex-col gap-1 text-xs font-bold text-slate-700">
+                {{ lang === "en" ? "Months" : "Idadi ya Miezi" }}
+                <input v-model="appForm.proposed_months" type="number" min="1" max="36" required class="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-normal" />
+              </label>
+              <label class="flex flex-col gap-1 text-xs font-bold text-slate-700">
+                {{ lang === "en" ? "Notes" : "Maelezo ya Ziada" }}
+                <textarea v-model="appForm.move_in_notes" rows="2" class="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-normal"></textarea>
+              </label>
               <button
-                type="button"
-                class="w-full rounded-xl bg-gradient-to-r from-emerald-900 to-teal-700 px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:opacity-95 cursor-pointer"
-                @click="promptSignInForApplication(selectedProperty)"
+                type="submit"
+                :disabled="submittingApp"
+                class="w-full rounded-xl bg-teal-800 px-4 py-2.5 text-xs font-bold text-white transition hover:bg-teal-900 disabled:opacity-60 cursor-pointer"
               >
-                {{ lang === "en" ? "Sign In to Apply" : "Ingia / Jisajili Kuomba Kupanga" }}
+                {{
+                  submittingApp
+                    ? (lang === "en" ? "Submitting..." : "Inatuma...")
+                    : role === "GUEST"
+                      ? (lang === "en" ? "Sign In & Apply" : "Ingia & Tuma Maombi")
+                      : (lang === "en" ? "Apply to Rent" : "Tuma Maombi ya Kupanga")
+                }}
               </button>
-            </div>
+            </form>
           </div>
         </div>
       </div>

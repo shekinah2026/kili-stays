@@ -4,6 +4,7 @@ from .views import (
     LandlordApplicationDecisionView,
     RentalAgreementListView,
     SignAgreementView,
+    UploadAgreementDocumentView,
 )
 
 urlpatterns = [
@@ -11,4 +12,5 @@ urlpatterns = [
     path("applications/<uuid:pk>/decision/", LandlordApplicationDecisionView.as_view(), name="application-decision"),
     path("agreements/", RentalAgreementListView.as_view(), name="agreement-list"),
     path("agreements/<uuid:pk>/sign/", SignAgreementView.as_view(), name="agreement-sign"),
+    path("agreements/<uuid:pk>/upload-document/", UploadAgreementDocumentView.as_view(), name="agreement-upload-document"),
 ]
