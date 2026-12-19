@@ -12,11 +12,22 @@ const emit = defineEmits(["changed"]);
 const { notify, extractError } = useNotify();
 const { lang } = useLang();
 
+const BACKEND_ORIGIN = (
+  import.meta.env.VITE_API_BASE_URL || "https://stays.kilimanjaroride.site/api"
+).replace(/\/api\/?$/, "");
+
 const applications = ref([]);
 const agreements = ref([]);
 const loading = ref(false);
 const decidingId = ref(null);
 const signingId = ref(null);
+const uploadingDocId = ref(null);
+
+function mediaUrl(path) {
+  if (!path) return "";
+  if (path.startsWith("http")) return path;
+  return `${BACKEND_ORIGIN}${path.startsWith("/") ? "" : "/"}${path}`;
+}
 
 function statusText(status) {
   const s = String(status || "").toUpperCase();
@@ -69,6 +80,32 @@ async function decideApplication(appId, decision) {
   }
 }
 
+async function uploadLeaseDocument(agreementId, event) {
+  const file = event.target.files?.[0];
+  if (!file) return;
+
+  const fd = new FormData();
+  fd.append("lease_document", file);
+
+  uploadingDocId.value = agreementId;
+  try {
+    await api.post(`/tenancies/agreements/${agreementId}/upload-document/`, fd, {
+      headers: { "Content-Type": "multipart/form-data" },
+    });
+    await loadTenancies();
+    notify(
+      lang.value === "en"
+        ? "Lease contract uploaded successfully!"
+        : "Faili la mkataba limepakiwa kikamilifu!"
+    );
+  } catch (err) {
+    notify(extractError(err), true);
+  } finally {
+    uploadingDocId.value = null;
+    event.target.value = "";
+  }
+}
+
 async function signAgreement(agreementId) {
   signingId.value = agreementId;
   try {
@@ -109,7 +146,7 @@ defineExpose({ reload: loadTenancies });
 
 <template>
   <section class="space-y-5">
-    <!-- MIKATABA YA UPANGAJI (IMEWEKWA JUU ILI IONEKANE MARA MOJA) -->
+    <!-- MIKATABA YA UPANGAJI -->
     <div class="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div>
@@ -119,8 +156,8 @@ defineExpose({ reload: loadTenancies });
           <p class="mt-1 text-xs text-slate-500">
             {{
               lang === "en"
-                ? "Sign your digital lease agreement and proceed to pay rent via mobile money."
-                : "Saini mkataba wako wa kidijitali kisha endelea kulipa kodi kwa simu."
+                ? "Upload or download lease PDF/Word contracts, sign digitally, and proceed to pay rent."
+                : "Pakia au pakua mkataba wa PDF/Word, saini kidijitali kisha endelea kulipa kodi kwa simu."
             }}
           </p>
         </div>
@@ -143,7 +180,7 @@ defineExpose({ reload: loadTenancies });
       >
         {{
           lang === "en"
-            ? "No rental agreements yet. Once you apply for a property, your digital lease appears right here for signing."
+            ? "No rental agreements yet. Once a property application is submitted, your agreement appears here."
             : "Hakuna mikataba kwa sasa. Mara tu unapotuma maombi ya kupanga nyumba, mkataba wako wa kidijitali utatokea hapa hapa tayari kwa kusaini."
         }}
       </div>
@@ -193,9 +230,42 @@ defineExpose({ reload: loadTenancies });
                 }}
               </span>
             </div>
+
+            <!-- KITUFE CHA KUFUNGUA / KUPAKUA MKATABA ULIOCHAGULIWA -->
+            <div v-if="agr.lease_document" class="pt-1">
+              <a
+                :href="mediaUrl(agr.lease_document)"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="inline-flex items-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50 px-2.5 py-1 text-[11px] font-bold text-teal-800 hover:bg-teal-100"
+              >
+                📄 {{ lang === "en" ? "View / Download Lease Contract" : "Fungua / Pakua Mkataba" }}
+              </a>
+            </div>
           </div>
 
           <div class="flex flex-wrap items-center gap-2">
+            <!-- LANDLORD UPLOAD MKATABA (PDF / WORD) -->
+            <label
+              v-if="role === 'LANDLORD'"
+              class="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-bold text-amber-900 shadow-2xs transition hover:bg-amber-100 cursor-pointer"
+              :class="uploadingDocId === agr.id ? 'opacity-60 pointer-events-none' : ''"
+            >
+              {{
+                uploadingDocId === agr.id
+                  ? (lang === "en" ? "Uploading..." : "Inapakia...")
+                  : agr.lease_document
+                    ? (lang === "en" ? "Replace Lease PDF/Word" : "Badilisha Mkataba")
+                    : (lang === "en" ? "Upload Lease PDF/Word" : "Pakia Mkataba (PDF/Word)")
+              }}
+              <input
+                type="file"
+                accept=".pdf,.doc,.docx"
+                class="hidden"
+                @change="uploadLeaseDocument(agr.id, $event)"
+              />
+            </label>
+
             <button
               v-if="(role === 'TENANT' && !agr.tenant_signed_at) || (role === 'LANDLORD' && !agr.landlord_signed_at)"
               type="button"

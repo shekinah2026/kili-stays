@@ -23,11 +23,11 @@ const uploadingPhotos = ref(false);
 const selectedProperty = ref(null);
 const activeGalleryIndex = ref(0);
 
-// Toggle drawers for Landlord so the page stays clean and easy to scan
+// Toggle drawers for Landlord
 const showCreateForm = ref(false);
 const showUploadForm = ref(false);
 
-// Search & Filter state
+// Search & Filter state (Tenants / Guests / Admin)
 const filters = ref({
   search: "",
   city: "",
@@ -36,7 +36,7 @@ const filters = ref({
   bedrooms: "",
 });
 
-// Landlord Create Property form
+// Landlord Create Property form (all details + photos in one flow)
 const newProp = ref({
   title: "",
   property_type: "APARTMENT",
@@ -52,8 +52,11 @@ const newProp = ref({
   description: "",
   rental_terms: "",
 });
+const newPropRoomLabel = ref("EXTERIOR");
+const newPropFiles = ref([]);
+const newPropIsCover = ref(true);
 
-// Landlord Multi-Room Photo Upload state
+// Landlord Multi-Room Photo Upload state (for existing properties)
 const uploadForm = ref({
   propertyId: "",
   room_label: "EXTERIOR",
@@ -129,11 +132,13 @@ async function loadProperties() {
   try {
     const params = {};
     if (props.role === "LANDLORD") params.mine = "true";
-    if (filters.value.search.trim()) params.search = filters.value.search.trim();
-    if (filters.value.city.trim()) params.city = filters.value.city.trim();
-    if (filters.value.property_type) params.property_type = filters.value.property_type;
-    if (filters.value.max_rent) params.max_rent = filters.value.max_rent;
-    if (filters.value.bedrooms) params.bedrooms = filters.value.bedrooms;
+    if (props.role !== "LANDLORD") {
+      if (filters.value.search.trim()) params.search = filters.value.search.trim();
+      if (filters.value.city.trim()) params.city = filters.value.city.trim();
+      if (filters.value.property_type) params.property_type = filters.value.property_type;
+      if (filters.value.max_rent) params.max_rent = filters.value.max_rent;
+      if (filters.value.bedrooms) params.bedrooms = filters.value.bedrooms;
+    }
 
     const res = await api.get("/properties/", { params });
     properties.value = res.data.results || res.data || [];
@@ -147,6 +152,10 @@ async function loadProperties() {
   }
 }
 
+function onNewPropFilesSelected(event) {
+  newPropFiles.value = Array.from(event.target.files || []);
+}
+
 async function createProperty() {
   if (props.role === "GUEST") {
     emit("changed", { requireAuth: true, action: { type: "tab", tab: "properties" } });
@@ -155,17 +164,39 @@ async function createProperty() {
   savingProperty.value = true;
   try {
     const res = await api.post("/properties/", newProp.value);
-    uploadForm.value.propertyId = res.data.id;
+    const createdId = res.data.id;
+    uploadForm.value.propertyId = createdId;
+
+    if (newPropFiles.value.length > 0) {
+      const fd = new FormData();
+      for (const f of newPropFiles.value) {
+        fd.append("files", f);
+      }
+      fd.append("room_label", newPropRoomLabel.value);
+      fd.append("media_type", "IMAGE");
+      fd.append("is_cover", newPropIsCover.value ? "true" : "false");
+
+      await api.post(`/properties/${createdId}/media/`, fd, {
+        headers: { "Content-Type": "multipart/form-data" },
+      });
+    }
+
     newProp.value.title = "";
-    newProp.value.description = "";
+    newProp.value.district = "";
     newProp.value.ward_or_street = "";
+    newProp.value.ownership_doc_ref = "";
+    newProp.value.description = "";
+    newProp.value.rental_terms = "";
+    newPropFiles.value = [];
+    newPropRoomLabel.value = "EXTERIOR";
+    newPropIsCover.value = true;
     showCreateForm.value = false;
-    showUploadForm.value = true;
+
     await loadProperties();
     notify(
       lang.value === "en"
-        ? "Property saved as DRAFT! Now you can upload exterior and room photos."
-        : "Nyumba imehifadhiwa (DRAFT)! Sasa unaweza kupakia picha za nje na vyumba."
+        ? "Property and photos saved! Ready to submit for Admin review."
+        : "Nyumba na picha zimehifadhiwa! Tayari kutumwa kwa Admin."
     );
   } catch (err) {
     notify(extractError(err), true);
@@ -340,7 +371,7 @@ defineExpose({ reload: loadProperties });
             {{
               showCreateForm
                 ? (lang === "en" ? "Hide Add Property" : "Ficha Fomu ya Nyumba")
-                : (lang === "en" ? "+ Add New Property" : "+ Sajili Nyumba Mpya")
+                : (lang === "en" ? "+ Add Property & Photos" : "+ Sajili Nyumba & Picha")
             }}
           </button>
           <button
@@ -350,14 +381,14 @@ defineExpose({ reload: loadProperties });
           >
             {{
               showUploadForm
-                ? (lang === "en" ? "Hide Photo Upload" : "Ficha Upakiaji Picha")
-                : (lang === "en" ? "Upload Room Photos" : "Pakia Picha za Vyumba")
+                ? (lang === "en" ? "Hide Extra Photos" : "Ficha Picha za Ziada")
+                : (lang === "en" ? "Add More Room Photos" : "Ongeza Picha za Vyumba")
             }}
           </button>
         </div>
       </div>
 
-      <!-- SEARCH & FILTER BAR (IMEFICHWA KWA LANDLORD) -->
+      <!-- SEARCH & FILTER BAR (HIDDEN FOR LANDLORD) -->
       <form
         v-if="role !== 'LANDLORD'"
         @submit.prevent="loadProperties"
@@ -431,11 +462,15 @@ defineExpose({ reload: loadProperties });
 
     <!-- COLLAPSIBLE LANDLORD PANELS -->
     <div v-if="role === 'LANDLORD' && (showCreateForm || showUploadForm)" class="grid grid-cols-1 gap-6 xl:grid-cols-12">
-      <!-- 1. REGISTER PROPERTY -->
-      <div v-if="showCreateForm" class="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm" :class="showUploadForm ? 'xl:col-span-7' : 'xl:col-span-12'">
+      <!-- 1. COMBINED REGISTER PROPERTY + PHOTOS FORM -->
+      <div
+        v-if="showCreateForm"
+        class="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm"
+        :class="showUploadForm ? 'xl:col-span-7' : 'xl:col-span-12'"
+      >
         <div class="mb-4 flex items-center justify-between">
           <h3 class="text-base font-extrabold text-slate-900">
-            {{ lang === "en" ? "Register New Property & Rent Terms" : "Sajili Nyumba / Chumba Kipya & Bei" }}
+            {{ lang === "en" ? "Register Property, Rent Terms & Photos" : "Sajili Nyumba, Masharti ya Kodi & Picha (Fomu Moja)" }}
           </h3>
           <button type="button" class="text-xs font-bold text-slate-400 hover:text-slate-700 cursor-pointer" @click="showCreateForm = false">
             ✕
@@ -480,31 +515,72 @@ defineExpose({ reload: loadProperties });
             <input v-model="newProp.security_deposit_tzs" type="number" min="0" class="rounded-xl border border-slate-300 px-3 py-2 text-sm font-normal text-slate-900" />
           </label>
           <label class="flex flex-col gap-1 text-xs font-bold text-slate-600">
+            {{ lang === "en" ? "Ownership Doc Ref (Optional)" : "Namba ya Hati / Umiliki (Si lazima)" }}
+            <input v-model="newProp.ownership_doc_ref" type="text" placeholder="mf. CT-2026-001" class="rounded-xl border border-slate-300 px-3 py-2 text-sm font-normal text-slate-900" />
+          </label>
+          <label class="flex flex-col gap-1 text-xs font-bold text-slate-600">
             {{ lang === "en" ? "Bedrooms / Bathrooms" : "Vyumba vya Kulala / Mabafu" }}
             <div class="grid grid-cols-2 gap-2">
               <input v-model="newProp.bedrooms" type="number" min="0" class="rounded-xl border border-slate-300 px-3 py-2 text-sm font-normal text-slate-900" />
               <input v-model="newProp.bathrooms" type="number" min="0" class="rounded-xl border border-slate-300 px-3 py-2 text-sm font-normal text-slate-900" />
             </div>
           </label>
+          <label class="flex flex-col gap-1 text-xs font-bold text-slate-600">
+            {{ lang === "en" ? "Photo Area Label" : "Sehemu ya Picha za Awali" }}
+            <select v-model="newPropRoomLabel" class="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-normal text-slate-900">
+              <option v-for="opt in roomOptions" :key="opt.value" :value="opt.value">
+                {{ roomLabelText(opt) }}
+              </option>
+            </select>
+          </label>
+          <label class="flex flex-col gap-1 text-xs font-bold text-slate-600 sm:col-span-2">
+            {{ lang === "en" ? "Property Photos (1 or more)" : "Picha za Nyumba (Chagua 1 au zaidi)" }}
+            <input
+              type="file"
+              accept="image/*"
+              multiple
+              @change="onNewPropFilesSelected"
+              class="rounded-xl border border-dashed border-teal-600/60 bg-teal-50/40 px-3 py-2 text-xs text-slate-700 file:mr-3 file:rounded-lg file:border-0 file:bg-teal-800 file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-white"
+            />
+            <span v-if="newPropFiles.length" class="text-[11px] font-semibold text-teal-700">
+              {{ newPropFiles.length }} {{ lang === "en" ? "photo(s) selected" : "picha zimechaguliwa" }}
+            </span>
+          </label>
+          <label class="flex items-center gap-2 text-xs font-semibold text-slate-700 sm:col-span-2">
+            <input v-model="newPropIsCover" type="checkbox" class="h-4 w-4 rounded border-slate-300 text-teal-800" />
+            {{ lang === "en" ? "Use first photo as Cover Photo" : "Tumia picha ya kwanza kama Picha Kuu (Cover Photo)" }}
+          </label>
           <label class="flex flex-col gap-1 text-xs font-bold text-slate-600 sm:col-span-2">
             {{ lang === "en" ? "Property & Room Details (Water, Power, Security)" : "Maelezo ya Nyumba, Huduma (Maji, Umeme, Fensi) na Vyumba" }}
             <textarea v-model="newProp.description" rows="2" required class="rounded-xl border border-slate-300 px-3 py-2 text-sm font-normal text-slate-900"></textarea>
+          </label>
+          <label class="flex flex-col gap-1 text-xs font-bold text-slate-600 sm:col-span-2">
+            {{ lang === "en" ? "Rental Terms (Optional)" : "Masharti ya Upangaji (Si lazima)" }}
+            <textarea v-model="newProp.rental_terms" rows="2" class="rounded-xl border border-slate-300 px-3 py-2 text-sm font-normal text-slate-900"></textarea>
           </label>
           <button
             type="submit"
             :disabled="savingProperty"
             class="rounded-xl bg-gradient-to-r from-emerald-900 to-teal-700 px-4 py-2.5 text-sm font-bold text-white shadow-sm hover:opacity-95 disabled:opacity-60 cursor-pointer sm:col-span-2"
           >
-            {{ savingProperty ? (lang === "en" ? "Saving..." : "Inahifadhi...") : (lang === "en" ? "Save Property" : "Hifadhi Nyumba") }}
+            {{
+              savingProperty
+                ? (lang === "en" ? "Saving..." : "Inahifadhi...")
+                : (lang === "en" ? "Save Property & Photos" : "Hifadhi Nyumba & Pakia Picha")
+            }}
           </button>
         </form>
       </div>
 
-      <!-- 2. UPLOAD ROOM PHOTOS -->
-      <div v-if="showUploadForm" class="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm" :class="showCreateForm ? 'xl:col-span-5' : 'xl:col-span-12'">
+      <!-- 2. UPLOAD ADDITIONAL ROOM PHOTOS TO EXISTING PROPERTY -->
+      <div
+        v-if="showUploadForm"
+        class="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm"
+        :class="showCreateForm ? 'xl:col-span-5' : 'xl:col-span-12'"
+      >
         <div class="mb-4 flex items-center justify-between">
           <h3 class="text-base font-extrabold text-slate-900">
-            {{ lang === "en" ? "Upload Property & Room Photos" : "Pakia Picha za Nyumba & Vyumba" }}
+            {{ lang === "en" ? "Add Photos to Existing Property" : "Ongeza Picha Kwenye Nyumba Iliyopo" }}
           </h3>
           <button type="button" class="text-xs font-bold text-slate-400 hover:text-slate-700 cursor-pointer" @click="showUploadForm = false">
             ✕
@@ -786,7 +862,7 @@ defineExpose({ reload: loadProperties });
             </h4>
             <p class="text-sm leading-relaxed text-slate-600">{{ selectedProperty.description }}</p>
             <div v-if="selectedProperty.rental_terms" class="rounded-2xl bg-slate-50 p-3.5 text-xs text-slate-700">
-              <strong class="block mb-1 text-slate-900">{{ lang === "en" ? "Rental Terms:" : "Masharti ya Upangaji:" }}</strong>
+              <strong class="mb-1 block text-slate-900">{{ lang === "en" ? "Rental Terms:" : "Masharti ya Upangaji:" }}</strong>
               {{ selectedProperty.rental_terms }}
             </div>
           </div>
