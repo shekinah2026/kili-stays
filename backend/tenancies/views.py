@@ -3,6 +3,7 @@ from django.db import transaction
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import generics, status
+from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -211,4 +212,32 @@ class SignAgreementView(APIView):
             outcome="SUCCESS",
             metadata={"signer_role": signer_role},
         )
-        return Response(RentalAgreementSerializer(agreement).data)
+        return Response(RentalAgreementSerializer(agreement, context={"request": request}).data)
+
+
+class UploadAgreementDocumentView(APIView):
+    permission_classes = [IsLandlord]
+    parser_classes = [MultiPartParser, FormParser]
+
+    def post(self, request, pk):
+        agreement = get_object_or_404(RentalAgreement, pk=pk, landlord=request.user)
+        file_obj = request.FILES.get("lease_document")
+        if not file_obj:
+            return Response(
+                {"detail": "Tafadhali chagua faili la mkataba (PDF au Word)."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        agreement.lease_document = file_obj
+        agreement.save(update_fields=["lease_document"])
+
+        log_audit(
+            actor=request.user,
+            action="AGREEMENT_DOCUMENT_UPLOADED",
+            entity_type="RentalAgreement",
+            entity_id=agreement.id,
+            old_state=agreement.status,
+            new_state=agreement.status,
+            outcome="SUCCESS",
+        )
+        return Response(RentalAgreementSerializer(agreement, context={"request": request}).data)
